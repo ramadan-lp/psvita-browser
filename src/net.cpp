@@ -127,11 +127,16 @@ HttpResponse NetClient::fetch(const std::string& raw_url) {
     curl_easy_setopt(curl, CURLOPT_COOKIEFILE, ""); // enable in-memory cookie engine
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 
-    // Classic lightweight UA so Google / search engines serve clean HTML without heavy JS
+    // Modern browser headers to avoid 403 anti-bot blocks
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+    headers = curl_slist_append(headers, "Accept-Language: ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+
     curl_easy_setopt(
         curl,
         CURLOPT_USERAGENT,
-        "Mozilla/5.0 (Mobile; rv:48.0) Gecko/48.0 Firefox/48.0"
+        "Mozilla/5.0 (Linux; Android 11; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
     );
 
     CURLcode code = curl_easy_perform(curl);
@@ -164,6 +169,7 @@ HttpResponse NetClient::fetch(const std::string& raw_url) {
         }
     }
 
+    if (headers) curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     return res;
 }

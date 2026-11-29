@@ -14,8 +14,9 @@ constexpr int kViewBottom = kScreenH - kBottomBarH;
 constexpr int kMarginX = 18;
 constexpr int kMaxTextW = kScreenW - kMarginX * 2;
 
-const char* kHomeUrl = "https://html.duckduckgo.com/html/";
-const char* kGoogleUrl = "https://www.google.com/search?q=ps+vita";
+const char* kHomeUrl = "about:home";
+const char* kGoogleSearchBase = "https://www.google.com/search?gbv=1";
+const char* kDdgLiteBase = "https://lite.duckduckgo.com/lite/";
 
 SDL_Texture* render_text_tex(SDL_Renderer* r, TTF_Font* font, const std::string& text, SDL_Color col, int& out_w, int& out_h) {
     if (text.empty() || !font) return nullptr;
@@ -155,6 +156,31 @@ void BrowserUI::rebuild_layout() {
 void BrowserUI::navigate(std::string url, bool push_history) {
     if (url.empty()) return;
     current_url_ = url;
+
+    if (url == "about:home") {
+        if (push_history) {
+            if (history_pos_ + 1 < static_cast<int>(history_.size())) {
+                history_.resize(history_pos_ + 1);
+            }
+            history_.push_back(current_url_);
+            history_pos_ = static_cast<int>(history_.size()) - 1;
+        }
+        page_ = ParsedPage{};
+        page_.title = "Home";
+        page_.base_url = "about:home";
+        page_.items.push_back({ItemKind::Heading, "VitaBrowser - Start Page", "", ""});
+        page_.items.push_back({ItemKind::SearchBox, "[Search Google (Basic HTML)]", kGoogleSearchBase, "q"});
+        page_.items.push_back({ItemKind::SearchBox, "[Search DuckDuckGo Lite]", kDdgLiteBase, "q"});
+        page_.items.push_back({ItemKind::Divider, "", "", ""});
+        page_.items.push_back({ItemKind::Link, "Wikipedia (RU)", "https://ru.m.wikipedia.org/", ""});
+        page_.items.push_back({ItemKind::Link, "Wikipedia (EN)", "https://en.m.wikipedia.org/", ""});
+        page_.items.push_back({ItemKind::Link, "Google Search (PS Vita)", "https://www.google.com/search?gbv=1&q=ps+vita", ""});
+        page_.items.push_back({ItemKind::Link, "Example.com (TLS Test)", "https://example.com/", ""});
+        status_text_ = "Home";
+        rebuild_layout();
+        return;
+    }
+
     status_text_ = "Loading " + url + " ...";
     render(); // show loading status immediately
 
@@ -166,8 +192,7 @@ void BrowserUI::navigate(std::string url, bool push_history) {
         page_.items.push_back({ItemKind::Heading, "Failed to load page", "", ""});
         page_.items.push_back({ItemKind::Text, "URL: " + url, "", ""});
         page_.items.push_back({ItemKind::Text, "Error: " + res.error, "", ""});
-        page_.items.push_back({ItemKind::Link, "[Try DuckDuckGo HTML]", kHomeUrl, ""});
-        page_.items.push_back({ItemKind::Link, "[Try Google Search]", kGoogleUrl, ""});
+        page_.items.push_back({ItemKind::Link, "[Back to Home]", kHomeUrl, ""});
         status_text_ = "Error: " + res.error;
         rebuild_layout();
         return;
@@ -266,7 +291,7 @@ void BrowserUI::stop_text_input(bool submit) {
 
     if (mode == InputMode::UrlBar) {
         if (text.find('.') == std::string::npos && text.find("://") == std::string::npos) {
-            navigate("https://html.duckduckgo.com/html/?q=" + url_encode(text), true);
+            navigate(std::string(kGoogleSearchBase) + "&q=" + url_encode(text), true);
         } else {
             navigate(text, true);
         }
@@ -368,7 +393,10 @@ void BrowserUI::handle_vita_pad(bool& running) {
     if (pressed & SCE_CTRL_RTRIGGER) go_forward();
     if (pressed & SCE_CTRL_TRIANGLE) start_text_input(InputMode::UrlBar, current_url_);
     if (pressed & SCE_CTRL_SQUARE) navigate(kHomeUrl, true);
-    if (pressed & SCE_CTRL_SELECT) navigate(kGoogleUrl, true);
+    if (pressed & SCE_CTRL_SELECT) {
+        active_search_item_ = {ItemKind::SearchBox, "Google", kGoogleSearchBase, "q"};
+        start_text_input(InputMode::SearchForm, "");
+    }
 }
 
 void BrowserUI::render() {
