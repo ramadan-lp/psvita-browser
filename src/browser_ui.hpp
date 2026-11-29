@@ -30,7 +30,9 @@ private:
     enum class InputMode {
         None,
         UrlBar,
-        SearchForm
+        SearchForm,
+        ProxyIp,
+        ProxyType
     };
 
     void navigate(std::string url, bool push_history = true);
@@ -38,6 +40,11 @@ private:
     void go_forward();
     void rebuild_layout();
     void clear_layout();
+
+    void connect_proxy(std::string addr);
+    void refresh_proxy_shot();
+    void load_saved_proxy();
+    void save_proxy(const std::string& addr);
 
     void start_text_input(InputMode mode, const std::string& initial_text);
     void stop_text_input(bool submit);
@@ -72,6 +79,12 @@ private:
     InputMode input_mode_ = InputMode::None;
     std::string input_buffer_;
     PageItem active_search_item_;
+
+    bool proxy_mode_ = false;
+    std::string proxy_base_;
+    std::string saved_proxy_addr_;
+    SDL_Texture* proxy_tex_ = nullptr;
+    uint32_t last_stick_scroll_ms_ = 0;
 
     uint32_t prev_buttons_ = 0;
     bool touching_ = false;

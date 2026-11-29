@@ -1,6 +1,11 @@
 #include "browser_ui.hpp"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#include "stb_image.h"
+
 #include <algorithm>
+#include <fstream>
 #include <psp2/ctrl.h>
 #include <sstream>
 
@@ -57,6 +62,7 @@ std::vector<std::string> wrap_text(TTF_Font* font, const std::string& text, int 
 
 BrowserUI::~BrowserUI() {
     clear_layout();
+    if (proxy_tex_) SDL_DestroyTexture(proxy_tex_);
     if (font_regular_) TTF_CloseFont(font_regular_);
     if (font_heading_) TTF_CloseFont(font_heading_);
     if (font_small_) TTF_CloseFont(font_small_);
@@ -91,6 +97,7 @@ bool BrowserUI::init() {
     }
 
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    load_saved_proxy();
 
     if (!net_.init()) {
         status_text_ = "Network init failed";
@@ -153,8 +160,88 @@ void BrowserUI::rebuild_layout() {
     scroll_y_ = 0;
 }
 
+void BrowserUI::load_saved_proxy() {
+    std::ifstream f("ux0:/data/VitaBrowser_proxy.txt");
+    if (f.is_open()) {
+        std::getline(f, saved_proxy_addr_);
+    }
+}
+
+void BrowserUI::save_proxy(const std::string& addr) {
+    saved_proxy_addr_ = addr;
+    std::ofstream f("ux0:/data/VitaBrowser_proxy.txt", std::ios::trunc);
+    if (f.is_open()) {
+        f << addr;
+    }
+}
+
+void BrowserUI::connect_proxy(std::string addr) {
+    if (addr.empty()) return;
+    if (addr.rfind("http://", 0) == 0) addr = addr.substr(7);
+    if (addr.find(':') == std::string::npos) addr += ":8080";
+    save_proxy(addr);
+    proxy_base_ = "http://" + addr;
+
+    status_text_ = "Connecting to " + proxy_base_ + " ...";
+    render();
+
+    HttpResponse ping = net_.fetch(proxy_base_ + "/ping");
+    if (!ping.ok()) {
+        proxy_mode_ = false;
+        status_text_ = "Proxy error: " + (ping.error.empty() ? std::to_string(ping.status_code) : ping.error);
+        return;
+    }
+
+    proxy_mode_ = true;
+    current_url_ = "Proxy: " + addr;
+    refresh_proxy_shot();
+}
+
+void BrowserUI::refresh_proxy_shot() {
+    if (!proxy_mode_) return;
+    HttpResponse res = net_.fetch(proxy_base_ + "/shot");
+    if (!res.ok() || res.body.empty()) {
+        status_text_ = "Proxy shot failed";
+        return;
+    }
+
+    int w = 0, h = 0, ch = 0;
+    unsigned char* pixels = stbi_load_from_memory(
+        reinterpret_cast<const unsigned char*>(res.body.data()),
+        static_cast<int>(res.body.size()),
+        &w, &h, &ch, 4
+    );
+    if (!pixels) {
+        status_text_ = "JPEG decode failed";
+        return;
+    }
+
+    if (proxy_tex_) {
+        SDL_DestroyTexture(proxy_tex_);
+        proxy_tex_ = nullptr;
+    }
+    proxy_tex_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (proxy_tex_) {
+        SDL_UpdateTexture(proxy_tex_, nullptr, pixels, w * 4);
+    }
+    stbi_image_free(pixels);
+    status_text_ = "Proxy OK (" + std::to_string(w) + "x" + std::to_string(h) + ") | X:Refresh Sq:Home";
+}
+
 void BrowserUI::navigate(std::string url, bool push_history) {
     if (url.empty()) return;
+    if (url.rfind("proxy:", 0) == 0) {
+        connect_proxy(url.substr(6));
+        return;
+    }
+    if (proxy_mode_ && url != "about:home") {
+        net_.fetch(proxy_base_ + "/open?url=" + url_encode(url));
+        current_url_ = url;
+        refresh_proxy_shot();
+        return;
+    }
+
+    proxy_mode_ = false;
     current_url_ = url;
 
     if (url == "about:home") {
@@ -169,6 +256,11 @@ void BrowserUI::navigate(std::string url, bool push_history) {
         page_.title = "Home";
         page_.base_url = "about:home";
         page_.items.push_back({ItemKind::Heading, "VitaBrowser - Start Page", "", ""});
+        std::string proxy_label = saved_proxy_addr_.empty()
+            ? "[Connect Android Proxy (Full JS / Manga)]"
+            : ("[Connect Android Proxy: " + saved_proxy_addr_ + "]");
+        page_.items.push_back({ItemKind::Link, proxy_label, "about:proxy_prompt", ""});
+        page_.items.push_back({ItemKind::Divider, "", "", ""});
         page_.items.push_back({ItemKind::SearchBox, "[Search Google (Basic HTML)]", kGoogleSearchBase, "q"});
         page_.items.push_back({ItemKind::SearchBox, "[Search DuckDuckGo Lite]", kDdgLiteBase, "q"});
         page_.items.push_back({ItemKind::Divider, "", "", ""});
@@ -219,6 +311,11 @@ void BrowserUI::navigate(std::string url, bool push_history) {
 }
 
 void BrowserUI::go_back() {
+    if (proxy_mode_) {
+        net_.fetch(proxy_base_ + "/back");
+        refresh_proxy_shot();
+        return;
+    }
     if (history_pos_ > 0) {
         --history_pos_;
         navigate(history_[history_pos_], false);
@@ -226,6 +323,11 @@ void BrowserUI::go_back() {
 }
 
 void BrowserUI::go_forward() {
+    if (proxy_mode_) {
+        net_.fetch(proxy_base_ + "/forward");
+        refresh_proxy_shot();
+        return;
+    }
     if (history_pos_ + 1 < static_cast<int>(history_.size())) {
         ++history_pos_;
         navigate(history_[history_pos_], false);
@@ -267,7 +369,11 @@ void BrowserUI::activate_selected() {
     if (selected_item_ < 0 || selected_item_ >= static_cast<int>(page_.items.size())) return;
     const auto& item = page_.items[selected_item_];
     if (item.kind == ItemKind::Link) {
-        navigate(item.href, true);
+        if (item.href == "about:proxy_prompt") {
+            start_text_input(InputMode::ProxyIp, saved_proxy_addr_);
+        } else {
+            navigate(item.href, true);
+        }
     } else if (item.kind == ItemKind::SearchBox) {
         active_search_item_ = item;
         start_text_input(InputMode::SearchForm, "");
@@ -290,11 +396,22 @@ void BrowserUI::stop_text_input(bool submit) {
     if (!submit || text.empty()) return;
 
     if (mode == InputMode::UrlBar) {
-        if (text.find('.') == std::string::npos && text.find("://") == std::string::npos) {
-            navigate(std::string(kGoogleSearchBase) + "&q=" + url_encode(text), true);
+        if (text.rfind("proxy:", 0) == 0) {
+            connect_proxy(text.substr(6));
+        } else if (text.find('.') == std::string::npos && text.find("://") == std::string::npos) {
+            if (proxy_mode_) {
+                navigate("https://www.google.com/search?q=" + url_encode(text), true);
+            } else {
+                navigate(std::string(kGoogleSearchBase) + "&q=" + url_encode(text), true);
+            }
         } else {
             navigate(text, true);
         }
+    } else if (mode == InputMode::ProxyIp) {
+        connect_proxy(text);
+    } else if (mode == InputMode::ProxyType) {
+        net_.fetch(proxy_base_ + "/type?submit=1&text=" + url_encode(text));
+        refresh_proxy_shot();
     } else if (mode == InputMode::SearchForm) {
         std::string sep = (active_search_item_.href.find('?') == std::string::npos) ? "?" : "&";
         std::string target = active_search_item_.href + sep +
@@ -334,26 +451,45 @@ void BrowserUI::handle_events(bool& running) {
             if (std::abs(fy - touch_start_y_) > 8.0f) {
                 touch_moved_ = true;
             }
-            scroll_by(static_cast<int>(dy));
+            if (!proxy_mode_) {
+                scroll_by(static_cast<int>(dy));
+            }
             last_touch_y_ = fy;
         } else if (ev.type == SDL_FINGERUP && touching_) {
             touching_ = false;
-            if (!touch_moved_) {
+            if (proxy_mode_ && touch_moved_) {
+                int dy = static_cast<int>(touch_start_y_ - (ev.tfinger.y * kScreenH));
+                net_.fetch(proxy_base_ + "/scroll?dy=" + std::to_string(dy));
+                refresh_proxy_shot();
+            } else if (!touch_moved_) {
                 int tx = static_cast<int>(touch_start_x_);
                 int ty = static_cast<int>(touch_start_y_);
                 if (ty < kTopBarH) {
                     if (tx < 48) go_back();
                     else if (tx < 96) go_forward();
-                    else if (tx < 144) navigate(current_url_, false);
-                    else start_text_input(InputMode::UrlBar, current_url_);
+                    else if (tx < 144) {
+                        if (proxy_mode_) {
+                            net_.fetch(proxy_base_ + "/reload");
+                            refresh_proxy_shot();
+                        } else {
+                            navigate(current_url_, false);
+                        }
+                    } else {
+                        start_text_input(InputMode::UrlBar, proxy_mode_ ? "" : current_url_);
+                    }
                 } else if (ty >= kViewTop && ty < kViewBottom) {
-                    int doc_y = ty - kViewTop + scroll_y_;
-                    for (const auto& rl : lines_) {
-                        if (rl.item_index >= 0 &&
-                            doc_y >= rl.y - 4 && doc_y <= rl.y + rl.h + 4) {
-                            selected_item_ = rl.item_index;
-                            activate_selected();
-                            break;
+                    if (proxy_mode_) {
+                        net_.fetch(proxy_base_ + "/tap?x=" + std::to_string(tx) + "&y=" + std::to_string(ty - kViewTop));
+                        refresh_proxy_shot();
+                    } else {
+                        int doc_y = ty - kViewTop + scroll_y_;
+                        for (const auto& rl : lines_) {
+                            if (rl.item_index >= 0 &&
+                                doc_y >= rl.y - 4 && doc_y <= rl.y + rl.h + 4) {
+                                selected_item_ = rl.item_index;
+                                activate_selected();
+                                break;
+                            }
                         }
                     }
                 }
@@ -381,8 +517,36 @@ void BrowserUI::handle_vita_pad(bool& running) {
 
     // Left stick scrolling
     int ly = static_cast<int>(pad.ly) - 128;
-    if (std::abs(ly) > 24) {
-        scroll_by(ly / 8);
+    if (std::abs(ly) > 28) {
+        if (proxy_mode_) {
+            uint32_t now = SDL_GetTicks();
+            if (now - last_stick_scroll_ms_ > 220) {
+                last_stick_scroll_ms_ = now;
+                net_.fetch(proxy_base_ + "/scroll?dy=" + std::to_string(ly * 2));
+                refresh_proxy_shot();
+            }
+        } else {
+            scroll_by(ly / 8);
+        }
+    }
+
+    if (proxy_mode_) {
+        if (pressed & SCE_CTRL_UP) {
+            net_.fetch(proxy_base_ + "/scroll?dy=-240");
+            refresh_proxy_shot();
+        }
+        if (pressed & SCE_CTRL_DOWN) {
+            net_.fetch(proxy_base_ + "/scroll?dy=240");
+            refresh_proxy_shot();
+        }
+        if (pressed & SCE_CTRL_CROSS) refresh_proxy_shot();
+        if (pressed & SCE_CTRL_CIRCLE) go_back();
+        if (pressed & SCE_CTRL_LTRIGGER) go_back();
+        if (pressed & SCE_CTRL_RTRIGGER) go_forward();
+        if (pressed & SCE_CTRL_TRIANGLE) start_text_input(InputMode::UrlBar, "");
+        if (pressed & SCE_CTRL_SQUARE) navigate(kHomeUrl, true);
+        if (pressed & SCE_CTRL_SELECT) start_text_input(InputMode::ProxyType, "");
+        return;
     }
 
     if (pressed & SCE_CTRL_DOWN) select_next_interactive(1);
@@ -407,18 +571,24 @@ void BrowserUI::render() {
     SDL_Rect view_rect{0, kViewTop, kScreenW, kViewBottom - kViewTop};
     SDL_RenderSetClipRect(renderer_, &view_rect);
 
-    for (const auto& rl : lines_) {
-        int draw_y = kViewTop + rl.y - scroll_y_;
-        if (draw_y + rl.h < kViewTop || draw_y > kViewBottom) continue;
-
-        if (rl.item_index >= 0 && rl.item_index == selected_item_) {
-            SDL_Rect hi{rl.x - 6, draw_y - 2, rl.w + 12, rl.h + 4};
-            SDL_SetRenderDrawColor(renderer_, 45, 70, 105, 255);
-            SDL_RenderFillRect(renderer_, &hi);
+    if (proxy_mode_) {
+        if (proxy_tex_) {
+            SDL_RenderCopy(renderer_, proxy_tex_, nullptr, &view_rect);
         }
+    } else {
+        for (const auto& rl : lines_) {
+            int draw_y = kViewTop + rl.y - scroll_y_;
+            if (draw_y + rl.h < kViewTop || draw_y > kViewBottom) continue;
 
-        SDL_Rect dst{rl.x, draw_y, rl.w, rl.h};
-        SDL_RenderCopy(renderer_, rl.tex, nullptr, &dst);
+            if (rl.item_index >= 0 && rl.item_index == selected_item_) {
+                SDL_Rect hi{rl.x - 6, draw_y - 2, rl.w + 12, rl.h + 4};
+                SDL_SetRenderDrawColor(renderer_, 45, 70, 105, 255);
+                SDL_RenderFillRect(renderer_, &hi);
+            }
+
+            SDL_Rect dst{rl.x, draw_y, rl.w, rl.h};
+            SDL_RenderCopy(renderer_, rl.tex, nullptr, &dst);
+        }
     }
 
     SDL_RenderSetClipRect(renderer_, nullptr);
