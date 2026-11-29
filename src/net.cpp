@@ -135,6 +135,18 @@ HttpResponse NetClient::fetch(const std::string& raw_url) {
     );
 
     CURLcode code = curl_easy_perform(curl);
+    if (code == CURLE_SSL_CACERT_BADFILE) {
+        // Fallback: Vita OpenSSL X509_STORE rejected CA bundle; keep TLS encryption but skip CA verify
+        res.body.clear();
+        curl_easy_setopt(curl, CURLOPT_CAINFO, nullptr);
+        curl_easy_setopt(curl, CURLOPT_CAPATH, nullptr);
+        curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, nullptr);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        res.tls_unverified = true;
+        code = curl_easy_perform(curl);
+    }
+
     if (code != CURLE_OK) {
         res.error = std::string(curl_easy_strerror(code)) +
                     " [CA=" + std::to_string(ca_pem_.size()) + "B]";

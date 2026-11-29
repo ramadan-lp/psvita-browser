@@ -8,6 +8,7 @@ struct HttpResponse {
     std::string content_type;
     std::string body;
     std::string error;
+    bool tls_unverified = false;
     bool ok() const { return error.empty() && status_code >= 200 && status_code < 400; }
 };
 

@@ -188,6 +188,7 @@ void BrowserUI::navigate(std::string url, bool push_history) {
     }
 
     status_text_ = "HTTP " + std::to_string(res.status_code) +
+                   (res.tls_unverified ? " [TLS]" : "") +
                    (page_.title.empty() ? "" : (" - " + page_.title));
     rebuild_layout();
 }
