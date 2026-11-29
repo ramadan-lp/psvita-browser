@@ -33,7 +33,7 @@ private:
         SearchForm
     };
 
-    void navigate(const std::string& url, bool push_history = true);
+    void navigate(std::string url, bool push_history = true);
     void go_back();
     void go_forward();
     void rebuild_layout();

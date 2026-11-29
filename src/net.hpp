@@ -24,4 +24,5 @@ public:
 private:
     bool initialized_ = false;
     void* net_mem_ = nullptr;
+    std::string ca_pem_;
 };

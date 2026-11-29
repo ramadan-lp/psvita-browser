@@ -152,7 +152,7 @@ void BrowserUI::rebuild_layout() {
     scroll_y_ = 0;
 }
 
-void BrowserUI::navigate(const std::string& url, bool push_history) {
+void BrowserUI::navigate(std::string url, bool push_history) {
     if (url.empty()) return;
     current_url_ = url;
     status_text_ = "Loading " + url + " ...";
