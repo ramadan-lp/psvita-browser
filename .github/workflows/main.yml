@@ -1,0 +1,41 @@
+name: Build VitaBrowser VPK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies and prepare assets
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            fonts-dejavu-core \
+            pkg-config
+          vdpm sdl2 sdl2_ttf curl mbedtls freetype zlib || true
+          mkdir -p assets build
+          [ -f assets/cacert.pem ] || curl -sL https://curl.se/ca/cacert.pem -o assets/cacert.pem
+          [ -f assets/font.ttf ] || cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf assets/font.ttf
+
+      - name: Configure and build VPK
+        run: |
+          cd build
+          cmake ..
+          make -j$(nproc)
+
+      - name: Upload vita_browser.vpk
+        uses: actions/upload-artifact@v4
+        with:
+          name: vita_browser-vpk
+          path: build/vita_browser.vpk
+          if-no-files-found: error
