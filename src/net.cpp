@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <curl/curl.h>
+#include <fstream>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/sysmodule.h>
@@ -49,6 +50,19 @@ bool NetClient::init() {
     sceNetCtlInit();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
+    // Load CA bundle into memory so OpenSSL never hits app0:/ path issues
+    std::ifstream ca_file("app0:/data/cacert.pem", std::ios::binary | std::ios::ate);
+    if (ca_file.is_open()) {
+        std::streamsize sz = ca_file.tellg();
+        if (sz > 0) {
+            ca_file.seekg(0, std::ios::beg);
+            ca_pem_.resize(static_cast<size_t>(sz));
+            if (!ca_file.read(&ca_pem_[0], sz)) {
+                ca_pem_.clear();
+            }
+        }
+    }
+
     initialized_ = true;
     return true;
 }
@@ -88,8 +102,20 @@ HttpResponse NetClient::fetch(const std::string& raw_url) {
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
 
-    // Modern HTTPS / TLS verification using bundled Mozilla CA store
-    curl_easy_setopt(curl, CURLOPT_CAINFO, "app0:/data/cacert.pem");
+    // Modern HTTPS / TLS verification using in-memory Mozilla CA store
+    if (ca_pem_.size() < 1024) {
+        curl_easy_cleanup(curl);
+        res.error = "CA cert bundle missing or empty (" + std::to_string(ca_pem_.size()) + " bytes)";
+        return res;
+    }
+    // Clear any compile-time default Linux CA path so OpenSSL only uses our in-memory blob
+    curl_easy_setopt(curl, CURLOPT_CAINFO, nullptr);
+    curl_easy_setopt(curl, CURLOPT_CAPATH, nullptr);
+    curl_blob blob{};
+    blob.data = const_cast<char*>(ca_pem_.data());
+    blob.len = ca_pem_.size();
+    blob.flags = CURL_BLOB_NOCOPY;
+    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 
@@ -110,7 +136,8 @@ HttpResponse NetClient::fetch(const std::string& raw_url) {
 
     CURLcode code = curl_easy_perform(curl);
     if (code != CURLE_OK) {
-        res.error = curl_easy_strerror(code);
+        res.error = std::string(curl_easy_strerror(code)) +
+                    " [CA=" + std::to_string(ca_pem_.size()) + "B]";
     } else {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status_code);
         char* eff = nullptr;
