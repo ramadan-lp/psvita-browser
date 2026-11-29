@@ -57,7 +57,6 @@ target_link_libraries(${PROJECT_NAME}
   SceAppUtil_stub
   ScePower_stub
   m
-  pthread
 )
 
 vita_create_self(${PROJECT_NAME}.self ${PROJECT_NAME})
