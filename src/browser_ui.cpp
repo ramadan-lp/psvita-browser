@@ -164,6 +164,10 @@ void BrowserUI::load_saved_proxy() {
     std::ifstream f("ux0:/data/VitaBrowser_proxy.txt");
     if (f.is_open()) {
         std::getline(f, saved_proxy_addr_);
+        while (!saved_proxy_addr_.empty() &&
+               (saved_proxy_addr_.back() == '\r' || saved_proxy_addr_.back() == '\n' || saved_proxy_addr_.back() == ' ')) {
+            saved_proxy_addr_.pop_back();
+        }
     }
 }
 
@@ -256,10 +260,12 @@ void BrowserUI::navigate(std::string url, bool push_history) {
         page_.title = "Home";
         page_.base_url = "about:home";
         page_.items.push_back({ItemKind::Heading, "VitaBrowser - Start Page", "", ""});
-        std::string proxy_label = saved_proxy_addr_.empty()
-            ? "[Connect Android Proxy (Full JS / Manga)]"
-            : ("[Connect Android Proxy: " + saved_proxy_addr_ + "]");
-        page_.items.push_back({ItemKind::Link, proxy_label, "about:proxy_prompt", ""});
+        if (saved_proxy_addr_.empty()) {
+            page_.items.push_back({ItemKind::Link, "[Connect Android Proxy]", "about:proxy_prompt", ""});
+        } else {
+            page_.items.push_back({ItemKind::Link, "[Connect Android Proxy: " + saved_proxy_addr_ + "]", "about:proxy_connect", ""});
+            page_.items.push_back({ItemKind::Link, "[Change Proxy IP]", "about:proxy_prompt", ""});
+        }
         page_.items.push_back({ItemKind::Divider, "", "", ""});
         page_.items.push_back({ItemKind::SearchBox, "[Search Google (Basic HTML)]", kGoogleSearchBase, "q"});
         page_.items.push_back({ItemKind::SearchBox, "[Search DuckDuckGo Lite]", kDdgLiteBase, "q"});
@@ -369,8 +375,10 @@ void BrowserUI::activate_selected() {
     if (selected_item_ < 0 || selected_item_ >= static_cast<int>(page_.items.size())) return;
     const auto& item = page_.items[selected_item_];
     if (item.kind == ItemKind::Link) {
-        if (item.href == "about:proxy_prompt") {
-            start_text_input(InputMode::ProxyIp, saved_proxy_addr_);
+        if (item.href == "about:proxy_connect") {
+            connect_proxy(saved_proxy_addr_);
+        } else if (item.href == "about:proxy_prompt") {
+            start_text_input(InputMode::ProxyIp, "");
         } else {
             navigate(item.href, true);
         }
@@ -380,9 +388,9 @@ void BrowserUI::activate_selected() {
     }
 }
 
-void BrowserUI::start_text_input(InputMode mode, const std::string& initial_text) {
+void BrowserUI::start_text_input(InputMode mode, const std::string& /*initial_text*/) {
     input_mode_ = mode;
-    input_buffer_ = initial_text;
+    input_buffer_.clear();
     SDL_StartTextInput();
 }
 
