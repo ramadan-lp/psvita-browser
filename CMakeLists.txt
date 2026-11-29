@@ -39,6 +39,8 @@ target_include_directories(${PROJECT_NAME} PRIVATE
   ${CURL_INCLUDE_DIRS}
 )
 
+target_compile_options(${PROJECT_NAME} PRIVATE -pthread)
+target_link_options(${PROJECT_NAME} PRIVATE -pthread)
 target_link_libraries(${PROJECT_NAME}
   ${SDL2_TTF_LIBRARIES}
   ${SDL2_LIBRARIES}
